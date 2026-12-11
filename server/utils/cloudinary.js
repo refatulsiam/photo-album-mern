@@ -41,4 +41,20 @@ async function deleteFromCloudinary(publicId, resourceType) {
   } catch (e) { /* মুছতে না পারলেও DB থেকে মুছে যাবে */ }
 }
 
-module.exports = { isConfigured, uploadBuffer, deleteFromCloudinary };
+function thumbUrlFor(secureUrl, resourceType) {
+  // গ্রিডে ছোট থাম্বনেইল (w_600, q_auto, f_auto) — স্ক্রল স্মুথ রাখতে।
+  // লাইটবক্সে আসল full-res URL-ই ব্যবহৃত হয় (url ফিল্ড)।
+  if (!secureUrl || typeof secureUrl !== 'string') return secureUrl;
+  if (secureUrl.includes('res.cloudinary.com/')) {
+    if (resourceType === 'video') {
+      return secureUrl.replace('/video/upload/', '/video/upload/w_600,q_auto,f_auto,so_1/').replace(/\.[a-z0-9]+$/i, '.jpg');
+    }
+    return secureUrl.replace('/upload/', '/upload/w_600,q_auto,f_auto/');
+  }
+  if (secureUrl.includes('lh3.googleusercontent.com/')) {
+    return secureUrl.replace(/=w\d+/, '=w400');
+  }
+  return secureUrl;
+}
+
+module.exports = { isConfigured, uploadBuffer, deleteFromCloudinary, thumbUrlFor };
