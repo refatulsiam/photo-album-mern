@@ -390,7 +390,7 @@ export default function App() {
         {photos.map((p, i) => (
           <figure key={p._id || i} className="tile" onClick={() => setLb(i)}>
             {p.type === 'video' ? (
-              <video src={p.url} muted preload="metadata" playsInline />
+              <video src={p.url} muted preload="metadata" playsInline poster={p.thumbUrl && p.thumbUrl !== p.url ? p.thumbUrl : undefined} />
             ) : (
               <img src={p.thumbUrl || p.url} alt={p.caption || p.title || 'ছবি'} loading="lazy" />
             )}
