@@ -90,7 +90,8 @@ router.post('/', requireAdmin(), async (req, res) => {
     const exists = await Photo.findOne({ url: cleanUrl });
     if (exists) return res.status(409).json({ error: 'ডুপ্লিকেট: এই লিংকের ছবিটি আগেই যোগ করা হয়েছে', duplicateOf: exists._id });
     const doc = await Photo.create({
-      url: cleanUrl, title: String(title || '').trim(), caption: String(caption || '').trim(),
+      url: cleanUrl, thumbUrl: cloud.thumbUrlFor(cleanUrl, type === 'video' ? 'video' : 'photo'),
+      title: String(title || '').trim(), caption: String(caption || '').trim(),
       type: type === 'video' ? 'video' : 'photo',
       takenAt: takenAt ? new Date(takenAt) : null, year: yearOf(takenAt),
     });
@@ -119,7 +120,7 @@ router.post('/upload', requireAdmin(), upload.single('file'), async (req, res) =
     const isVideo = req.file.mimetype.startsWith('video/');
     const result = await cloud.uploadBuffer(req.file.buffer, hash.slice(0, 12), isVideo ? 'video' : 'image');
     const doc = await Photo.create({
-      url: result.secure_url, thumbUrl: result.secure_url,
+      url: result.secure_url, thumbUrl: cloud.thumbUrlFor(result.secure_url, isVideo ? 'video' : 'image'),
       title: String(req.body.title || '').trim(), caption: String(req.body.caption || '').trim(),
       type: isVideo ? 'video' : 'photo', takenAt, year: yearOf(takenAt),
       fileHash: hash, fileSize: req.file.size, cloudinaryId: result.public_id,
@@ -144,7 +145,8 @@ router.post('/bulk-url', requireAdmin(), async (req, res) => {
       if (exists) { duplicates.push({ url: cleanUrl, duplicateOf: exists._id }); continue; }
       try {
         const doc = await Photo.create({
-          url: cleanUrl, title: String(it.title || '').trim(), caption: String(it.caption || '').trim(),
+          url: cleanUrl, thumbUrl: cloud.thumbUrlFor(cleanUrl, it.type === 'video' ? 'video' : 'photo'),
+          title: String(it.title || '').trim(), caption: String(it.caption || '').trim(),
           type: it.type === 'video' ? 'video' : 'photo',
           takenAt: it.takenAt ? new Date(it.takenAt) : null, year: yearOf(it.takenAt),
         });
