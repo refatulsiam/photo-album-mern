@@ -14,7 +14,7 @@ export function bnNum(n) {
 }
 
 export async function fetchPhotos(year, q, page = 1) {
-  const params = new URLSearchParams({ page: String(page), limit: '60' });
+  const params = new URLSearchParams({ page: String(page), limit: '30' });
   if (year) params.set('year', String(year));
   if (q) params.set('q', q);
   const { data } = await api.get('/photos?' + params.toString());
