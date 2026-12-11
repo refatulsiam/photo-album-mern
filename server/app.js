@@ -11,14 +11,17 @@ app.get('/api/health', (req, res) => res.json({ ok: true, site: 'Our Story — �
 
 // DB-নির্ভর রুটের আগে কানেকশন (Vercel-এ ক্যাশ করা হয়, utils/db.js দেখুন)।
 // /api/photos (পাবলিক গ্যালারি) DB ছাড়াও চলবে — তখন নমুনা ছবি দেখাবে,
-// যাতে সাইট কখনো ফাঁকা/ভাঙা না দেখায়।
+// যাতে সাইট কখনো ফাঁকা/ভাঙা না দেখায়। তবে GET /photos-এও প্রথমে DB-তে
+// কানেক্ট করার চেষ্টা করতে হবে: নইলে ঠান্ডা (cold) সার্ভারলেস ইনস্ট্যান্সে
+// readyState 0 থাকে আর সাইট ভুল করে নমুনা ছবি দেখায়, যদিও DB-তে আসল
+// ছবি আছে। কানেকশন ব্যর্থ হলে তবেই নমুনায় ফিরে যাবে।
 app.use('/api', async (req, res, next) => {
   if (req.path === '/health') return next();
-  if (req.path.startsWith('/photos') && req.method === 'GET') return next();
   try {
     await connectDB();
     next();
   } catch (e) {
+    if (req.path.startsWith('/photos') && req.method === 'GET') return next();
     res.status(503).json({ error: 'ডেটাবেজে সংযোগ হয়নি: ' + e.message, code: 'DB_UNAVAILABLE' });
   }
 });
