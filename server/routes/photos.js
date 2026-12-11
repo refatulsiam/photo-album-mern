@@ -132,6 +132,17 @@ router.post('/upload', requireAdmin(), upload.single('file'), async (req, res) =
   }
 });
 
+// ডুপ্লিকেট আগেই যাচাই (zip আপলোডের আগে): হ্যাশগুলোর মধ্যে যেগুলো DB-তে আছে জানাবে,
+// যাতে সেগুলো আপলোড না করে রিভিউয়েই বাদ দেওয়া যায়। একবারে ৫০০টি পর্যন্ত।
+router.post('/check-hashes', requireAdmin(), async (req, res) => {
+  try {
+    const hashes = Array.isArray(req.body.hashes) ? req.body.hashes.map(String).filter(Boolean).slice(0, 500) : [];
+    if (!hashes.length) return res.json({ existing: [] });
+    const docs = await Photo.find({ fileHash: { $in: hashes } }, 'fileHash').lean();
+    res.json({ existing: docs.map((d) => d.fileHash) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // একসাথে অনেক URL দিয়ে যোগ করা (বাল্ক) — প্রতিটার ডুপ্লিকেট চেক হয়, ডুপ্লিকেটগুলো বাদ দিয়ে বাকিগুলো যোগ হয়।
 router.post('/bulk-url', requireAdmin(), async (req, res) => {
   try {
