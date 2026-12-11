@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import api, { authHeaders } from './api.js';
 import seedPhotos from './seedPhotos.js';
 import { YEARS, bnDate, bnNum, fetchPhotos, fetchYears, adminToken, setAdminToken } from './helpers.js';
+import { extractZip } from './zipUpload.js';
 
 const SITE_NAME_EN = 'Our Story';
 const SITE_NAME_BN = 'আমাদের গল্প';
@@ -57,6 +58,10 @@ function AdminPanel({ onBack }) {
   const [bulk, setBulk] = useState('');
   const [file, setFile] = useState(null);
   const [fileMeta, setFileMeta] = useState({ title: '', caption: '', takenAt: '' });
+  const [zipFile, setZipFile] = useState(null);
+  const [zipItems, setZipItems] = useState([]);
+  const [zipBusy, setZipBusy] = useState('');
+  const [zipProgress, setZipProgress] = useState(null);
   const [editId, setEditId] = useState(null);
   const [edit, setEdit] = useState({ title: '', caption: '', takenAt: '', status: 'visible', flagReason: '', flagNote: '' });
   const [newPass, setNewPass] = useState('');
@@ -121,6 +126,58 @@ function AdminPanel({ onBack }) {
       setMsg(`যোগ হয়েছে ${bnNum(data.addedCount)}টি, ডুপ্লিকেট বাদ ${bnNum(data.duplicateCount)}টি`);
       setBulk(''); loadAll();
     } catch (err) { setMsg(err.message); }
+  }
+  // ---------- Zip আপলোড ----------
+  // zip সার্ভারে পাঠানো হয় না — ব্রাউজারেই খোলা হয়, তারপর ছবিগুলো একটা
+  // একটা করে আগের /photos/upload দিয়ে আপলোড হয়। Vercel serverless-এ
+  // একবারের রিকোয়েস্ট ৪.৫ MB-র বেশি নেয় না, তাই ২ GB zip একবারে হবে না —
+  // zip ১০০–২০০ MB করে ভাগ করে নিন (ফোনে ১০০ MB-র কম রাখুন)।
+  async function openZip() {
+    if (!zipFile) { setMsg('আগে একটি zip ফাইল বেছে নিন'); return; }
+    setZipBusy('zip খোলা হচ্ছে…'); setZipItems([]); setZipProgress(null);
+    try {
+      const items = await extractZip(zipFile, (done, total) => setZipBusy(`zip খোলা হচ্ছে… ${bnNum(done)}/${bnNum(total)}`));
+      if (!items.length) { setMsg('এই zip-এ কোনো ছবি/ভিডিও পাওয়া যায়নি'); setZipBusy(''); return; }
+      // ডুপ্লিকেট আগেই যাচাই — আপলোড না করে রিভিউয়েই বাদ যাবে।
+      try {
+        const { data } = await api.post('/photos/check-hashes', { hashes: items.map((it) => it.hash) }, { headers: authHeaders(token) });
+        const existing = new Set(data.existing || []);
+        items.forEach((it) => { if (existing.has(it.hash)) { it.duplicate = true; it.publish = false; } });
+      } catch (e) { /* DB না থাকলে ডুপ্লিকেট চেক ছাড়াই এগোবে; আপলোডের সময় 409 ধরা হবে */ }
+      setZipItems(items);
+      setMsg(`zip-এ ${bnNum(items.length)}টি ছবি/ভিডিও পাওয়া গেছে — দেখে বেছে নিয়ে আপলোড করুন`);
+    } catch (err) { setMsg('zip খোলা যায়নি: ' + err.message); }
+    setZipBusy('');
+  }
+  function setZipItem(i, patch) {
+    setZipItems((prev) => prev.map((it, idx) => (idx === i ? { ...it, ...patch } : it)));
+  }
+  async function publishZip() {
+    const todo = zipItems.map((it, i) => ({ ...it, i })).filter((it) => it.publish && !it.duplicate && !it.done);
+    if (!todo.length) { setMsg('আপলোড করার মতো কোনো ছবি বাছাই করা হয়নি'); return; }
+    setZipBusy('আপলোড হচ্ছে…');
+    let uploaded = 0, duplicates = 0, failed = 0;
+    // একসাথে ৩টি করে — সার্ভার ও ফোন দুটোতেই চাপ কম থাকে, স্ক্রলও স্মুথ থাকে।
+    for (let s = 0; s < todo.length; s += 3) {
+      const batch = todo.slice(s, s + 3);
+      await Promise.all(batch.map(async (it) => {
+        try {
+          const fd = new FormData();
+          fd.append('file', it.blob, it.fileName);
+          fd.append('title', it.title); fd.append('caption', it.caption);
+          fd.append('takenAt', it.takenAt ? new Date(it.takenAt).toISOString().slice(0, 10) : '');
+          await api.post('/photos/upload', fd, { headers: { ...authHeaders(token), 'Content-Type': 'multipart/form-data' } });
+          uploaded++;
+          setZipItem(it.i, { done: true, publish: false });
+        } catch (err) {
+          if (err.status === 409) { duplicates++; setZipItem(it.i, { duplicate: true, publish: false }); }
+          else { failed++; setZipItem(it.i, { error: err.message }); }
+        }
+        setZipProgress({ done: uploaded + duplicates + failed, total: todo.length, uploaded, duplicates, failed });
+      }));
+    }
+    setMsg(`আপলোড হয়েছে ${bnNum(uploaded)}টি, ডুপ্লিকেট বাদ ${bnNum(duplicates)}টি${failed ? `, ব্যর্থ ${bnNum(failed)}টি` : ''}`);
+    setZipBusy(''); loadAll();
   }
   function startEdit(p) {
     setEditId(p._id);
@@ -210,6 +267,40 @@ function AdminPanel({ onBack }) {
             <input type="date" value={fileMeta.takenAt} onChange={(e) => setFileMeta({ ...fileMeta, takenAt: e.target.value })} />
             <button type="submit">আপলোড করুন</button>
           </form>
+          <div className="card">
+            <h3>Zip ফাইল দিয়ে অনেক ছবি একসাথে</h3>
+            <p className="muted">zip সার্ভারে পাঠানো হয় না — আপনার ফোন/PC-তেই খোলা হয়, তারপর ছবিগুলো একটা একটা করে আপলোড হয়। Vercel-এ একবারের রিকোয়েস্ট ৪.৫ MB-র বেশি নেয় না, তাই ২ GB zip একবারে হবে না — zip ১০০–২০০ MB করে ভাগ করুন (ফোনে ১০০ MB-র কম রাখুন)। প্রতিটা ছবির তারিখ EXIF/ফাইলের নাম থেকে নেওয়া হয়, ডুপ্লিকেট আগেই বাদ যায়, স্ক্রিনশট/অযাচিত ছবি আর সম্ভাব্য অস্পষ্ট ছবি রিভিউয়ে চিহ্নিত থাকে — আপলোডের আগে আপনি দেখে বেছে নেবেন।</p>
+            <input type="file" accept=".zip,application/zip,application/x-zip-compressed" onChange={(e) => { setZipFile(e.target.files?.[0] || null); setZipItems([]); setZipProgress(null); }} />
+            <button onClick={openZip} disabled={!zipFile || !!zipBusy}>{zipBusy || 'Zip খুলে রিভিউ করুন'}</button>
+            {zipProgress ? <p className="muted">আপলোড: {bnNum(zipProgress.done)}/{bnNum(zipProgress.total)} · হয়েছে {bnNum(zipProgress.uploaded)}টি · ডুপ্লিকেট {bnNum(zipProgress.duplicates)}টি · ব্যর্থ {bnNum(zipProgress.failed)}টি</p> : null}
+            {zipItems.length > 0 ? (
+              <div>
+                <p className="muted">মোট {bnNum(zipItems.length)}টি · বাছাই করা {bnNum(zipItems.filter((it) => it.publish && !it.duplicate && !it.done).length)}টি · ডুপ্লিকেট {bnNum(zipItems.filter((it) => it.duplicate).length)}টি · অযাচিত সন্দেহ {bnNum(zipItems.filter((it) => it.unwanted).length)}টি · সম্ভাব্য অস্পষ্ট {bnNum(zipItems.filter((it) => it.blur !== null && it.blur < 100).length)}টি</p>
+                <div className="admin-list">
+                  {zipItems.map((it, i) => (
+                    <div key={i} className="admin-item">
+                      {it.type === 'video' ? <video src={it.previewUrl} muted /> : <img src={it.previewUrl} alt={it.fileName} loading="lazy" />}
+                      <div>
+                        <label><input type="checkbox" checked={it.publish && !it.duplicate && !it.done} disabled={it.duplicate || it.done} onChange={(e) => setZipItem(i, { publish: e.target.checked })} /> {it.done ? 'আপলোড হয়েছে ✓' : it.duplicate ? 'ডুপ্লিকেট — আগেই আছে' : 'আপলোড করবেন'}</label>
+                        <b> {it.fileName}</b>
+                        <span className="muted"> · {(it.size / 1024).toFixed(0)} KB · {bnDate(it.takenAt)} {it.type === 'video' ? '· ভিডিও' : ''}</span>
+                        {it.unwanted ? <span className="muted"> · অযাচিত সন্দেহ (স্ক্রিনশট/ডাউনলোড)</span> : null}
+                        {it.blur !== null && it.blur < 100 ? <span className="muted"> · সম্ভাব্য অস্পষ্ট — দেখে নিন</span> : null}
+                        {it.error ? <span className="muted"> · ব্যর্থ: {it.error}</span> : null}
+                        <div className="edit-form">
+                          <input placeholder="শিরোনাম" value={it.title} onChange={(e) => setZipItem(i, { title: e.target.value })} />
+                          <input placeholder="ক্যাপশন — ছবিতে যা দেখা যায় তা-ই লিখুন" value={it.caption} onChange={(e) => setZipItem(i, { caption: e.target.value })} />
+                          <input type="date" value={it.takenAt ? new Date(it.takenAt).toISOString().slice(0, 10) : ''} onChange={(e) => setZipItem(i, { takenAt: e.target.value ? new Date(e.target.value) : null })} />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <button onClick={publishZip} disabled={!!zipBusy}>বাছাই করা ছবি আপলোড করুন</button>
+                <button className="ghost" onClick={() => { setZipItems([]); setZipProgress(null); setZipFile(null); }}>রিভিউ বাতিল</button>
+              </div>
+            ) : null}
+          </div>
           <form className="card" onSubmit={addByUrl}>
             <h3>লিংক দিয়ে যোগ করুন</h3>
             <input placeholder="ছবির লিংক (https://…)" value={add.url} onChange={(e) => setAdd({ ...add, url: e.target.value })} required />
